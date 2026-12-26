@@ -1,9 +1,35 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 type Process = { pid: number; name: string };
-type ProgramStatus = { records: { id?: string; app?: string; state: string; owner?: Process | null }[] };
-type Modes = { modes: { name: string; set: boolean }[] | null };
-type Pane = { block_id: string; label: string };
+type TerminalState = {
+	rootStatus?: { app?: string; state: string; owner?: Process | null };
+	foreground?: Process;
+	bracketedPaste: boolean;
+};
+type Pane = { block_id: string; label: string; where: string };
+type Panes = Record<string, Pane>;
+type Completion = { form: string; target: Pane };
+
+const READ_TERMINAL = `
+local function call(method)
+    return assert(rex.block.call("com.superlogical.terminal", method))
+end
+
+-- The root record comes first when present. Only child records have IDs.
+local rootStatus = call("program_status").records[1]
+if rootStatus and rootStatus.id then rootStatus = nil end
+
+local bracketedPaste = false
+for _, mode in ipairs(call("modes").modes or {}) do
+    if mode.name == "bracketed_paste" then bracketedPaste = mode.set end
+end
+
+return {
+    rootStatus = rootStatus,
+    foreground = call("process").foreground,
+    bracketedPaste = bracketedPaste,
+}
+`;
 
 // `rex block ls` shows the last six characters of a pane ID.
 const SHORT_ID_LENGTH = 6;
@@ -11,43 +37,60 @@ const SHORT_ID_BEFORE_LABEL = new RegExp(`^[0-9a-f]{${SHORT_ID_LENGTH}}(?= )`);
 
 export function pane(pi: ExtensionAPI, ownId: string) {
 	return {
-		recipientFormat: "Rex pane label or ID",
+		recipientFormat: "Pane label or ID in any session on this Rex server",
 
 		async routeTo(to: string, signal?: AbortSignal) {
-			const panes: Pane[] = JSON.parse(await rex(pi, ["block", "ls", "--json"], signal)).blocks;
-			const recipient = paneAddressedBy(to, panes).block_id;
+			const panes = await listPanes(pi, signal);
+			if (!Object.hasOwn(panes, ownId)) throw new Error("Your pane is not on this Rex server.");
+			const recipient = paneAddressedBy(to, panes);
 			if (recipient === ownId) throw new Error("That is your own pane.");
-			await requirePiThatTakesPaste(pi, recipient, signal);
+
+			// Rex accepts a full block ID as the session that currently holds that block.
+			const target = ["--session", recipient, "--block", recipient];
+			const state = await rex(pi, ["do", ...target, "--json", "-e", READ_TERMINAL], signal);
+			requirePiThatTakesPaste(JSON.parse(state), recipient);
 			return {
 				sender: address(ownId, panes),
 				recipient: shortId(recipient),
 				async submit(text: string) {
-					await rex(pi, ["send", "--submit", "--block", recipient, "--", text], signal);
+					await rex(pi, ["send", "--submit", ...target, "--", text], signal);
 				},
 			};
 		},
 	};
 }
 
-function paneAddressedBy(to: string, panes: Pane[]): Pane {
+async function listPanes(pi: ExtensionAPI, signal?: AbortSignal): Promise<Panes> {
+	// An empty prefix without a session context matches every block on the server.
+	const query = JSON.stringify({ kinds: ["block"], prefix: "" });
+	const json = await rex(pi, ["api", "call", "target.complete", query], signal);
+	const { completions }: { completions: Completion[] | null } = JSON.parse(json);
+
+	// Rex offers both labels and short IDs. Keep one entry per pane, keyed by its full ID.
+	const panes: Panes = {};
+	for (const { form, target } of completions ?? []) {
+		if (form === "id") panes[target.block_id] = target;
+	}
+	return panes;
+}
+
+function paneAddressedBy(to: string, panes: Panes): string {
 	// A reply may carry the sender's whole address, and its label may be out of date.
-	const possibleIdEndings = [to, SHORT_ID_BEFORE_LABEL.exec(to)?.[0] ?? ""].filter(
-		(ending) => ending.length >= SHORT_ID_LENGTH,
-	);
-	const matches = panes.filter(
-		({ block_id, label }) => label === to || possibleIdEndings.some((ending) => block_id.endsWith(ending)),
+	const ending = SHORT_ID_BEFORE_LABEL.exec(to)?.[0] ?? to;
+	const matches = Object.keys(panes).filter(
+		(id) => panes[id].label === to || (ending.length >= SHORT_ID_LENGTH && id.endsWith(ending)),
 	);
 	if (matches.length === 0) throw new Error(`No pane has the label or ID "${to}".`);
 	if (matches.length > 1) {
-		const addresses = matches.map(({ block_id, label }) => `${shortId(block_id)} ${label}`);
+		const addresses = matches.map((id) => `${shortId(id)} ${panes[id].label} (${panes[id].where})`);
 		throw new Error(`Several panes match "${to}": ${addresses.join(", ")}.`);
 	}
 	return matches[0];
 }
 
-function address(paneId: string, panes: Pane[]): string {
-	const label = panes.find(({ block_id }) => block_id === paneId)?.label;
-	const noOtherPaneHasLabel = panes.filter((pane) => pane.label === label).length === 1;
+function address(paneId: string, panes: Panes): string {
+	const label = panes[paneId].label;
+	const noOtherPaneHasLabel = Object.values(panes).filter((pane) => pane.label === label).length === 1;
 	return label && noOtherPaneHasLabel ? `${shortId(paneId)} ${label}` : shortId(paneId);
 }
 
@@ -55,20 +98,14 @@ function shortId(paneId: string): string {
 	return paneId.slice(-SHORT_ID_LENGTH);
 }
 
-async function requirePiThatTakesPaste(pi: ExtensionAPI, pane: string, signal?: AbortSignal): Promise<void> {
-	const call = async (method: string) => JSON.parse(await rex(pi, ["block", "call", "--block", pane, method], signal));
-	const [{ records }, { foreground }, { modes }]: [ProgramStatus, { foreground?: Process | null }, Modes] =
-		await Promise.all([call("program_status"), call("process"), call("modes")]);
-
-	const rootStatus = records.find((record) => !record.id);
+function requirePiThatTakesPaste({ rootStatus, foreground, bracketedPaste }: TerminalState, pane: string): void {
 	const piIsInForeground = rootStatus?.app === "pi" && isSameProcess(rootStatus.owner, foreground);
 	if (!piIsInForeground) throw new Error(`Pi is not running in ${shortId(pane)}.`);
 
 	// Enter would answer the open dialog of a Pi that runs without this extension.
-	if (rootStatus?.state === "blocked") throw new Error(`Pi in ${shortId(pane)} is waiting for its user.`);
+	if (rootStatus.state === "blocked") throw new Error(`Pi in ${shortId(pane)} is waiting for its user.`);
 
-	const bracketedPasteIsOn = modes?.some(({ name, set }) => name === "bracketed_paste" && set);
-	if (!bracketedPasteIsOn) throw new Error(`Pi in ${shortId(pane)} does not accept a paste.`);
+	if (!bracketedPaste) throw new Error(`Pi in ${shortId(pane)} does not accept a paste.`);
 }
 
 function isSameProcess(a?: Process | null, b?: Process | null): boolean {

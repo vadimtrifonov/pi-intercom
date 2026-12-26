@@ -27,6 +27,12 @@ export default function (pi: ExtensionAPI) {
 	});
 	pi.on("agent_settled", () => {
 		inRun = false;
+
+		// The TUI clears the queue on abort or when the user restores it to the editor.
+		// Keep any undelivered messages in the transcript without starting another turn.
+		for (const message of undelivered.splice(0)) {
+			pi.sendMessage(message, { triggerTurn: false });
+		}
 	});
 
 	function deliver(text: string, envelope: Envelope, ctx: ExtensionContext, delivery: Delivery) {
@@ -83,12 +89,6 @@ export default function (pi: ExtensionAPI) {
 		if (message.role !== "custom" || message.customType !== CUSTOM_TYPE) return;
 		const index = undelivered.findIndex((sent) => sent.content === message.content);
 		if (index >= 0) undelivered.splice(index, 1);
-	});
-
-	// The TUI clears Pi's queue, and the agent messages in it, before it aborts a run and when the user
-	// restores the queue to the editor. In other modes only the client clears the queue.
-	pi.on("agent_settled", () => {
-		for (const message of undelivered.splice(0)) pi.sendMessage(message, { triggerTurn: false });
 	});
 
 	pi.registerMessageRenderer(CUSTOM_TYPE, (message, { expanded, outputPad, keyHint }, theme) => {

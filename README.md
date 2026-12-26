@@ -28,7 +28,7 @@ The tool reports that the message was submitted, not that the agent read it.
 
 | | Rex | Herdr TUI |
 |---|---|---|
-| Recipient | A pane's label or ID; text after an ID is ignored | An agent's name or pane ID |
+| Recipient | A pane's label or ID in any session on the same Rex server | An agent's name or pane ID |
 | Sender | The pane's six-character ID, then its label when no other pane has that label | The agent's name, or its pane ID when it has no name |
 | Refused | A label or ID that several panes match, a pane that does not run Pi, a Pi that waits for its user at a dialog | A pane without an agent |
 
