@@ -1,5 +1,11 @@
-import { type ExtensionAPI, type ExtensionContext, getMarkdownTheme } from "@earendil-works/pi-coding-agent";
-import { Box, type Component, Markdown, matchesKey, Spacer, Text, truncateToWidth } from "@earendil-works/pi-tui";
+import {
+	type ExtensionAPI,
+	type ExtensionContext,
+	getMarkdownTheme,
+	type KeybindingHints,
+	type Theme,
+} from "@earendil-works/pi-coding-agent";
+import { Box, type Component, Container, Markdown, matchesKey, Spacer, Text, truncateToWidth } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import * as herdr from "./herdr.ts";
 import * as rex from "./rex.ts";
@@ -40,7 +46,7 @@ export default function (pi: ExtensionAPI) {
 			customType: CUSTOM_TYPE,
 			content: text,
 			display: true,
-			// pi-traceline shows the summary as the text of its one-line row.
+			// Compact views can show the summary instead of the raw envelope.
 			details: { summary: summarize(envelope) },
 		};
 		const waitsInPiQueue = delivery.triggerTurn && !ctx.isIdle();
@@ -95,17 +101,15 @@ export default function (pi: ExtensionAPI) {
 		const envelope = parseEnvelope(typeof message.content === "string" ? message.content : "");
 		if (!envelope) return undefined;
 
-		const header = `${theme.fg("toolTitle", theme.bold("from"))} ${theme.fg("accent", envelope.sender)}`;
+		const header = messageHeader("intercom from", envelope.sender, theme);
 		const body = new Markdown(envelope.body, 0, 0, getMarkdownTheme(), {
 			color: (line) => theme.fg("customMessageText", line),
 		});
-		const expandHint = (hiddenLines: number) =>
-			`${theme.fg("muted", `... (${hiddenLines} more lines,`)} ${keyHint("app.tools.expand", "to expand")}${theme.fg("muted", ")")}`;
 
 		const box = new Box(outputPad, 1, (line) => theme.bg("customMessageBg", line));
 		box.addChild(new Text(header, 0, 0));
 		box.addChild(new Spacer(1));
-		box.addChild(expanded ? body : collapsed(body, expandHint));
+		box.addChild(expanded ? body : collapsed(body, theme, keyHint));
 		return box;
 	});
 
@@ -129,6 +133,16 @@ export default function (pi: ExtensionAPI) {
 			to: Type.String({ description: ownPane.recipientFormat }),
 			message: Type.String(),
 		}),
+		renderCall({ to = "", message = "" }, theme, { expanded, keyHint }) {
+			const header = messageHeader("intercom to", to, theme);
+			const body = new Markdown(cleanPaste(message), 0, 0, getMarkdownTheme());
+			const view = new Container();
+			view.addChild(new Text(header, 0, 0));
+			view.addChild(new Spacer(1));
+			view.addChild(expanded ? body : collapsed(body, theme, keyHint));
+			view.addChild(new Spacer(1));
+			return view;
+		},
 		async execute(_toolCallId, { to, message }, signal) {
 			const body = cleanPaste(message);
 			if (!body) throw new Error("The message is empty.");
@@ -160,19 +174,24 @@ function composeEnvelope(sender: string, body: string): string {
 function summarize({ sender, body }: Envelope): string {
 	const chars = [...body.replace(/\s+/g, " ").trim()];
 	const start = chars.length > SUMMARY_MAX_CHARS ? `${chars.slice(0, SUMMARY_MAX_CHARS).join("")}…` : chars.join("");
-	return `from ${sender}: ${start}`;
+	return `from ${sender} · ${start}`;
 }
 
-function collapsed(body: Component, expandHint: (hiddenLines: number) => string): Component {
+function messageHeader(direction: string, peer: string, theme: Theme): string {
+	return `${theme.fg("toolTitle", theme.bold(direction))} ${theme.fg("accent", peer)}`;
+}
+
+function collapsed(content: Component, theme: Theme, keyHint: KeybindingHints["keyHint"]): Component {
 	return {
 		render(width) {
-			const lines = body.render(width);
-			const hiddenLines = lines.length - PREVIEW_LINES;
-			if (hiddenLines <= 0) return lines;
-			return [...lines.slice(0, PREVIEW_LINES), truncateToWidth(expandHint(hiddenLines), width, "...")];
+			const lines = content.render(width);
+			if (lines.length <= PREVIEW_LINES) return lines;
+
+			const hint = `${theme.fg("muted", "... (")}${keyHint("app.tools.expand", "to expand")}${theme.fg("muted", ")")}`;
+			return [...lines.slice(0, PREVIEW_LINES), truncateToWidth(hint, width, "...")];
 		},
 		invalidate() {
-			body.invalidate();
+			content.invalidate();
 		},
 	};
 }

@@ -42,16 +42,17 @@ export function pane(pi: ExtensionAPI, ownId: string) {
 		async routeTo(to: string, signal?: AbortSignal) {
 			const panes = await listPanes(pi, signal);
 			if (!Object.hasOwn(panes, ownId)) throw new Error("Your pane is not on this Rex server.");
-			const recipient = paneAddressedBy(to, panes);
-			if (recipient === ownId) throw new Error("That is your own pane.");
+			const recipientId = paneAddressedBy(to, panes);
+			if (recipientId === ownId) throw new Error("That is your own pane.");
+			const recipient = address(recipientId, panes);
 
 			// Rex accepts a full block ID as the session that currently holds that block.
-			const target = ["--session", recipient, "--block", recipient];
+			const target = ["--session", recipientId, "--block", recipientId];
 			const state = await rex(pi, ["do", ...target, "--json", "-e", READ_TERMINAL], signal);
 			requirePiThatTakesPaste(JSON.parse(state), recipient);
 			return {
 				sender: address(ownId, panes),
-				recipient: shortId(recipient),
+				recipient,
 				async submit(text: string) {
 					await rex(pi, ["send", "--submit", ...target, "--", text], signal);
 				},
@@ -98,14 +99,14 @@ function shortId(paneId: string): string {
 	return paneId.slice(-SHORT_ID_LENGTH);
 }
 
-function requirePiThatTakesPaste({ rootStatus, foreground, bracketedPaste }: TerminalState, pane: string): void {
+function requirePiThatTakesPaste({ rootStatus, foreground, bracketedPaste }: TerminalState, paneAddress: string): void {
 	const piIsInForeground = rootStatus?.app === "pi" && isSameProcess(rootStatus.owner, foreground);
-	if (!piIsInForeground) throw new Error(`Pi is not running in ${shortId(pane)}.`);
+	if (!piIsInForeground) throw new Error(`Pi is not running in ${paneAddress}.`);
 
 	// Enter would answer the open dialog of a Pi that runs without this extension.
-	if (rootStatus.state === "blocked") throw new Error(`Pi in ${shortId(pane)} is waiting for its user.`);
+	if (rootStatus.state === "blocked") throw new Error(`Pi in ${paneAddress} is waiting for its user.`);
 
-	if (!bracketedPaste) throw new Error(`Pi in ${shortId(pane)} does not accept a paste.`);
+	if (!bracketedPaste) throw new Error(`Pi in ${paneAddress} does not accept a paste.`);
 }
 
 function isSameProcess(a?: Process | null, b?: Process | null): boolean {
