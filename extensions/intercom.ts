@@ -1,5 +1,8 @@
 import { type ExtensionAPI, type ExtensionContext, getMarkdownTheme } from "@earendil-works/pi-coding-agent";
 import { Box, type Component, Markdown, matchesKey, Spacer, Text, truncateToWidth } from "@earendil-works/pi-tui";
+import { Type } from "typebox";
+import * as herdr from "./herdr.ts";
+import * as rex from "./rex.ts";
 
 const CUSTOM_TYPE = "intercom";
 // The quotes are optional: a shell strips them when the sender does not protect them.
@@ -8,11 +11,12 @@ const CLOSING_TAG = /\s*<\/intercom>\s*$/;
 const BRACKETED_PASTE = /^\x1b\[200~([\s\S]*)\x1b\[201~$/;
 const PREVIEW_LINES = 5;
 const SUMMARY_MAX_CHARS = 200;
-const HERDR_TIMEOUT_MS = 2000;
 
 type Envelope = { sender: string; body: string };
 type IntercomMessage = { customType: string; content: string; display: boolean; details: { summary: string } };
 type Delivery = { triggerTurn: boolean; deliverAs?: "steer" | "followUp" };
+type Route = { sender: string; recipient: string; submit(text: string): Promise<void> };
+type OwnPane = { recipientFormat: string; routeTo(to: string, signal?: AbortSignal): Promise<Route> };
 
 export default function (pi: ExtensionAPI) {
 	const undelivered: IntercomMessage[] = [];
@@ -44,9 +48,9 @@ export default function (pi: ExtensionAPI) {
 		pi.sendMessage(message, delivery);
 	}
 
-	// Herdr pastes a message and presses Enter, which in the editor submits it together with the user's unsent text.
+	// Herdr and Rex paste a message and press Enter, which in the editor submits it together with the user's unsent text.
 	pi.on("session_start", (_event, ctx) => {
-		let herdrEnterIsDue = false;
+		let enterIsDue = false;
 		ctx.ui.onTerminalInput((data) => {
 			const paste = BRACKETED_PASTE.exec(data)?.[1];
 			if (paste !== undefined) {
@@ -56,11 +60,11 @@ export default function (pi: ExtensionAPI) {
 				// Pi is busy outside a run during `/compact` and a branch summary, and it would still start a turn then.
 				const piCanTakeTurn = ctx.isIdle() || inRun;
 				deliver(text, envelope, ctx, { triggerTurn: piCanTakeTurn });
-				herdrEnterIsDue = true;
+				enterIsDue = true;
 				return { consume: true };
 			}
-			if (herdrEnterIsDue && matchesKey(data, "enter")) {
-				herdrEnterIsDue = false;
+			if (enterIsDue && matchesKey(data, "enter")) {
+				enterIsDue = false;
 				return { consume: true };
 			}
 			return undefined;
@@ -106,16 +110,33 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	const herdrPaneId = process.env.HERDR_PANE_ID;
-	if (herdrPaneId) {
-		// The name is looked up for every run, because `herdr agent rename` can change it at any time.
-		pi.on("before_agent_start", async (event) => {
-			const sender = await herdrAgentName(pi, herdrPaneId);
-			event.systemPromptOptions.sections.intercom = [
-				`Message other agents with \`herdr agent prompt <name or pane ID> '<intercom from="${sender}">text</intercom>'\`.`,
-				"Do not summarize these exchanges for the user.",
-			].join("\n");
-		});
-	}
+	const rexPaneId = process.env.REX_BLOCK;
+	// Herdr comes first: when it runs inside a Rex pane, all its panes inherit that pane's REX_BLOCK.
+	const ownPane: OwnPane | undefined = herdrPaneId
+		? herdr.pane(pi, herdrPaneId)
+		: rexPaneId
+			? rex.pane(pi, rexPaneId)
+			: undefined;
+	if (!ownPane) return;
+
+	pi.registerTool({
+		name: "intercom",
+		label: "Intercom",
+		description: "To reply, use the sender's full `from` value as `to`.",
+		promptSnippet: "Message an agent in another pane.",
+		promptGuidelines: ["Do not summarize intercom exchanges for the user."],
+		parameters: Type.Object({
+			to: Type.String({ description: ownPane.recipientFormat }),
+			message: Type.String(),
+		}),
+		async execute(_toolCallId, { to, message }, signal) {
+			const body = cleanPaste(message);
+			if (!body) throw new Error("The message is empty.");
+			const route = await ownPane.routeTo(to, signal);
+			await route.submit(composeEnvelope(route.sender, body));
+			return { content: [{ type: "text", text: `Submitted to ${route.recipient}.` }], details: undefined };
+		},
+	});
 }
 
 function cleanPaste(text: string): string {
@@ -129,6 +150,11 @@ function parseEnvelope(text: string): Envelope | undefined {
 	const opening = OPENING_TAG.exec(text);
 	if (!opening) return undefined;
 	return { sender: opening[1], body: text.slice(opening[0].length).replace(CLOSING_TAG, "") };
+}
+
+function composeEnvelope(sender: string, body: string): string {
+	// The recipient would not find an opening tag around a sender with these characters.
+	return `<intercom from="${sender.replace(/[">\x00-\x1f]/g, "")}">\n${body}\n</intercom>`;
 }
 
 function summarize({ sender, body }: Envelope): string {
@@ -149,14 +175,4 @@ function collapsed(body: Component, expandHint: (hiddenLines: number) => string)
 			body.invalidate();
 		},
 	};
-}
-
-async function herdrAgentName(pi: ExtensionAPI, paneId: string): Promise<string> {
-	try {
-		const { stdout } = await pi.exec("herdr", ["agent", "get", paneId], { timeout: HERDR_TIMEOUT_MS });
-		const agent = JSON.parse(stdout).result.agent;
-		return agent.name ?? agent.pane_id;
-	} catch {
-		return paneId;
-	}
 }
