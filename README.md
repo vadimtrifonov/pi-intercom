@@ -1,7 +1,7 @@
 # Pi Intercom
 
-Pi Intercom is a [Pi](https://pi.dev) extension for agents that message each other through [Rex](https://www.superlogical.com/rex) or [Herdr TUI](https://herdr.dev/tui/).
-It shows messages from other agents as their own items in the transcript and lets each agent message the others.
+Pi Intercom is a [Pi](https://pi.dev) extension that lets agents exchange messages between panes in [Rex](https://www.superlogical.com/rex) or [Herdr TUI](https://herdr.dev/tui/).
+Incoming messages identify the sender and appear separately from your prompts in the transcript.
 
 ## Install
 
@@ -11,31 +11,32 @@ pi install git:github.com/vadimtrifonov/pi-intercom
 
 ## How it works
 
-An agent message is text in an envelope that names its sender:
+| Tool | Parameters | Description |
+|---|---|---|
+| `intercom` | `to`, `message` | Sends a message or reply to an agent in another pane. |
+
+- **Rex:** pane label or block ID
+- **Herdr TUI:** agent name or pane ID
+
+Intercom wraps each message in an envelope with a return address:
 
 ```text
-<intercom from="reviewer">The review is done.</intercom>
+<intercom from="reviewer">
+The review is done.
+</intercom>
 ```
 
-Rex or Herdr TUI types the message into the recipient's terminal.
-Input that starts with `<intercom from="<sender>">` becomes a custom message with `customType: "intercom"` instead of a user message.
-The message starts a turn when the agent is idle and steers the current turn when it is busy.
-A message that arrives while you have unsent text in the editor leaves that text as it is.
-A message that is still waiting when you abort the turn, or restore the queued messages to the editor, goes into the transcript without starting a turn.
+The multiplexer sends the envelope as terminal input.
+In the receiving pane, Intercom intercepts it before it reaches Pi's editor, leaving your draft unchanged and unsent.
 
-In a Rex or Herdr TUI pane, the extension adds the `intercom` tool, which takes a recipient and a message.
-The tool reports that the message was submitted, not that the agent read it.
-
-| | Rex | Herdr TUI |
-|---|---|---|
-| Recipient | A pane's label or ID in any session on the same Rex server | An agent's name or pane ID |
-| Sender | The pane's six-character ID, then its label when no other pane has that label | The agent's name, or its pane ID when it has no name |
-| Refused | A label or ID that several panes match, a pane that does not run Pi, a Pi that waits for its user at a dialog | A pane without an agent |
+The message starts a new turn or steers the one in progress.
+If you abort the turn or restore the queue to the editor, pending agent messages go straight to the transcript without starting another turn.
 
 ## Limits
 
-- A message sent to a busy agent does not appear among Pi's pending messages; it appears in the transcript when the agent takes it.
-- A message that arrives while Pi compacts the session on `/compact`, or summarizes a branch on `/tree`, goes into the transcript without starting a turn.
+- Pi's pending list omits messages from other agents.
+  They appear in the transcript when the agent takes them.
+- During `/compact` or a `/tree` branch summary, messages go straight to the transcript without starting a turn.
 
 ## Development
 
