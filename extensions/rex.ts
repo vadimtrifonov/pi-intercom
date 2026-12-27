@@ -37,7 +37,8 @@ const SHORT_ID_BEFORE_LABEL = new RegExp(`^[0-9a-f]{${SHORT_ID_LENGTH}}(?= )`);
 
 export function pane(pi: ExtensionAPI, ownId: string) {
 	return {
-		recipientFormat: "Pane label or ID in any session on this Rex server",
+		recipientFormat: "Pane label, ID, or `from` value in any session on this Rex server.",
+		discoveryHint: "To find recipients, use `rex block ls --all`.",
 
 		async routeTo(to: string, signal?: AbortSignal) {
 			const panes = await listPanes(pi, signal);

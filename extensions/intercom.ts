@@ -22,7 +22,11 @@ type Envelope = { sender: string; body: string };
 type IntercomMessage = { customType: string; content: string; display: boolean; details: { summary: string } };
 type Delivery = { triggerTurn: boolean; deliverAs?: "steer" | "followUp" };
 type Route = { sender: string; recipient: string; submit(text: string): Promise<void> };
-type OwnPane = { recipientFormat: string; routeTo(to: string, signal?: AbortSignal): Promise<Route> };
+type OwnPane = {
+	recipientFormat: string;
+	discoveryHint?: string;
+	routeTo(to: string, signal?: AbortSignal): Promise<Route>;
+};
 
 export default function (pi: ExtensionAPI) {
 	const undelivered: IntercomMessage[] = [];
@@ -123,12 +127,15 @@ export default function (pi: ExtensionAPI) {
 			: undefined;
 	if (!ownPane) return;
 
+	const promptGuidelines = ["Do not summarize intercom exchanges for the user."];
+	if (ownPane.discoveryHint) promptGuidelines.push(ownPane.discoveryHint);
+
 	pi.registerTool({
 		name: "intercom",
 		label: "Intercom",
-		description: "To reply, use the sender's full `from` value as `to`.",
+		description: "To reply, use `from` value as `to`.",
 		promptSnippet: "Message an agent in another pane.",
-		promptGuidelines: ["Do not summarize intercom exchanges for the user."],
+		promptGuidelines,
 		parameters: Type.Object({
 			to: Type.String({ description: ownPane.recipientFormat }),
 			message: Type.String(),
