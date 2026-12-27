@@ -42,5 +42,5 @@ The tool reports that the message was submitted, not that the agent read it.
 ```bash
 mise install    # Node
 mise deps       # npm packages
-mise run check  # type check
+mise run check  # type check and run tests
 ```
