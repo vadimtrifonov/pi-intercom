@@ -83,7 +83,7 @@ function paneAddressedBy(to: string, panes: Panes): string {
 	);
 	if (matches.length === 0) throw new Error(`No pane has the label or ID "${to}".`);
 	if (matches.length > 1) {
-		const addresses = matches.map((id) => `${shortId(id)} ${panes[id].label} (${panes[id].where})`);
+		const addresses = matches.map((id) => `${labeledId(id, panes[id].label)} (${panes[id].where})`);
 		throw new Error(`Several panes match "${to}": ${addresses.join(", ")}.`);
 	}
 	return matches[0];
@@ -92,7 +92,12 @@ function paneAddressedBy(to: string, panes: Panes): string {
 function address(paneId: string, panes: Panes): string {
 	const label = panes[paneId].label;
 	const noOtherPaneHasLabel = Object.values(panes).filter((pane) => pane.label === label).length === 1;
-	return label && noOtherPaneHasLabel ? `${shortId(paneId)} ${label}` : shortId(paneId);
+	return label && noOtherPaneHasLabel ? labeledId(paneId, label) : shortId(paneId);
+}
+
+function labeledId(paneId: string, label: string): string {
+	const id = shortId(paneId);
+	return label === id || label.startsWith(`${id} `) ? label : `${id} ${label}`;
 }
 
 function shortId(paneId: string): string {
