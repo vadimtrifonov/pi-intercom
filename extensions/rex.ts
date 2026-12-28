@@ -33,21 +33,20 @@ return {
 
 export function pane(pi: ExtensionAPI, ownId: string) {
 	return {
-		recipientFormat: "Pane label, ID, or `from` value in any session on this Rex server.",
+		recipientFormat: "Pane label or block ID in any session on this Rex server. Six hex digits always denote an ID.",
 		discoveryHint: "To find recipients, use `rex block ls --all`.",
 
 		async routeTo(to: string, signal?: AbortSignal) {
 			const panes = await listPanes(pi, signal);
-			const { sender, recipient, recipientId } = resolveRoute(panes, ownId, to);
+			const { blockId, ...route } = resolveRoute(panes, ownId, to);
 
 			// Rex accepts a full block ID as the session that currently holds that block.
-			const target = ["--session", recipientId, "--block", recipientId];
+			const target = ["--session", blockId, "--block", blockId];
 			const json = await rex(pi, ["do", ...target, "--json", "-e", READ_TERMINAL], signal);
-			requirePiThatTakesPaste(JSON.parse(json), recipient);
+			requirePiThatTakesPaste(JSON.parse(json), route.recipient);
 
 			return {
-				sender,
-				recipient,
+				...route,
 				async submit(text: string) {
 					await rex(pi, ["send", "--submit", ...target, "--", text], signal);
 				},
@@ -76,42 +75,77 @@ async function rex(pi: ExtensionAPI, args: string[], signal?: AbortSignal): Prom
 	return stdout;
 }
 
-// `rex block ls` shows the last six characters of a pane ID.
-const SHORT_ID_LENGTH = 6;
-const SHORT_ID_BEFORE_LABEL = new RegExp(`^[0-9a-f]{${SHORT_ID_LENGTH}}(?= )`);
+// Rex abbreviates block IDs to their last six hex digits.
+const SHORT_ID = /^[0-9a-f]{6}$/i;
+const FULL_ID = /^(?:block:)?([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
+
+// Falling back to a label could redirect a reply after the original pane closes.
+function matchingPanes(panes: Panes, to: string): string[] {
+	const uuid = FULL_ID.exec(to)?.[1];
+	if (uuid) {
+		const id = `block:${uuid.toLowerCase()}`;
+		return Object.hasOwn(panes, id) ? [id] : [];
+	}
+
+	const ids = Object.keys(panes);
+	if (SHORT_ID.test(to)) {
+		const short = to.toLowerCase();
+		return ids.filter((id) => shortId(id) === short);
+	}
+	return ids.filter((id) => panes[id].label === to);
+}
+
+function address(panes: Panes, id: string): string {
+	const short = shortId(id);
+	return matchingPanes(panes, short).length === 1 ? short : id;
+}
 
 export function resolveRoute(panes: Panes, ownId: string, to: string) {
 	if (!Object.hasOwn(panes, ownId)) throw new Error("Your pane is not on this Rex server.");
-
-	// A reply may carry the sender's whole address, and its label may be out of date.
-	const ending = SHORT_ID_BEFORE_LABEL.exec(to)?.[0] ?? to;
-	const matches = Object.keys(panes).filter(
-		(id) => panes[id].label === to || (ending.length >= SHORT_ID_LENGTH && id.endsWith(ending)),
-	);
-	if (matches.length === 0) throw new Error(`No pane has the label or ID "${to}".`);
+	if (!to) throw new Error("Specify a pane label or block ID.");
+	const matches = matchingPanes(panes, to);
+	if (matches.length === 0) throw new Error(`No pane matches "${to}".`);
 	if (matches.length > 1) {
-		const addresses = matches.map((id) => `${labeledId(id, panes[id].label)} (${panes[id].where})`);
+		const addresses = matches.map((id) => {
+			const candidate = address(panes, id);
+			if (id === ownId) return `${candidate} (your pane)`;
+
+			const label = panes[id].label === to ? undefined : paneLabel(panes, id);
+			const context = [label, panes[id].where].filter(Boolean).join(", ");
+			return context ? `${candidate} (${context})` : candidate;
+		});
 		throw new Error(`Several panes match "${to}": ${addresses.join(", ")}.`);
 	}
 
-	const recipientId = matches[0];
-	if (recipientId === ownId) throw new Error("That is your own pane.");
-	return { sender: address(ownId, panes), recipient: address(recipientId, panes), recipientId };
-}
-
-function address(paneId: string, panes: Panes): string {
-	const label = panes[paneId].label;
-	const noOtherPaneHasLabel = Object.values(panes).filter((pane) => pane.label === label).length === 1;
-	return label && noOtherPaneHasLabel ? labeledId(paneId, label) : shortId(paneId);
-}
-
-function labeledId(paneId: string, label: string): string {
-	const id = shortId(paneId);
-	return label === id || label.startsWith(`${id} `) ? label : `${id} ${label}`;
+	const blockId = matches[0];
+	if (blockId === ownId) throw new Error("That is your own pane.");
+	return {
+		sender: address(panes, ownId),
+		senderLabel: paneLabel(panes, ownId),
+		recipient: address(panes, blockId),
+		recipientLabel: paneLabel(panes, blockId),
+		blockId,
+	};
 }
 
 function shortId(paneId: string): string {
-	return paneId.slice(-SHORT_ID_LENGTH);
+	return paneId.slice(-6);
+}
+
+function paneLabel(panes: Panes, id: string): string | undefined {
+	const { label } = panes[id];
+	// Treat these labels as placeholders, not agent names.
+	if (!label || label === "shell" || label === `Block ${id.slice(-8)}`) return undefined;
+
+	const short = shortId(id);
+	if (label === short || label.startsWith(`${short} · `)) return undefined;
+	return label;
+}
+
+export function formatPane(address: string, label?: string): string {
+	// A bare UUID may be a Herdr name, not a Rex block ID.
+	const id = address.startsWith("block:") && FULL_ID.test(address) ? shortId(address) : address;
+	return label ? `${id} · ${label}` : id;
 }
 
 export function requirePiThatTakesPaste({ rootStatus, foreground, bracketedPaste }: TerminalState, paneAddress: string): void {

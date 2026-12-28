@@ -21,7 +21,7 @@ pi install git:github.com/vadimtrifonov/pi-intercom
 Intercom wraps each message in an envelope with a return address:
 
 ```text
-<intercom from="reviewer">
+<intercom from="611428" label="reviewer">
 The review is done.
 </intercom>
 ```

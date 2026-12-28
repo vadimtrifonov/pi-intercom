@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { requirePiThatTakesPaste, resolveRoute } from "../extensions/rex.ts";
+import { formatPane, requirePiThatTakesPaste, resolveRoute } from "../extensions/rex.ts";
 
 const author = "block:00000000-0000-0000-0000-000000a1b2c3";
 const reviewer = "block:00000000-0000-0000-0000-000000d4e5f6";
 const other = "block:00000000-0000-0000-0000-000000123456";
+const twin = "block:11111111-1111-1111-1111-111111d4e5f6";
 const panes = {
 	[author]: { label: "build", where: "project" },
 	[reviewer]: { label: "review", where: "project" },
@@ -12,32 +13,82 @@ const panes = {
 
 test("a reply follows the sender even when another pane takes its label", () => {
 	const request = resolveRoute(panes, author, "review");
-	assert.deepEqual(request, { sender: "a1b2c3 build", recipient: "d4e5f6 review", recipientId: reviewer });
+	assert.deepEqual(request, {
+		sender: "a1b2c3",
+		senderLabel: "build",
+		recipient: "d4e5f6",
+		recipientLabel: "review",
+		blockId: reviewer,
+	});
 
 	const renamed = {
 		...panes,
 		[author]: { label: "release", where: "project" },
 		[other]: { label: "build", where: "docs" },
 	};
-	const reply = resolveRoute(renamed, reviewer, request.sender);
-	assert.equal(reply.recipientId, author);
+	assert.equal(resolveRoute(renamed, reviewer, request.sender).blockId, author);
 });
 
 test("a pane cannot send to itself by label", () => {
 	assert.throws(() => resolveRoute(panes, author, "build"));
 });
 
-test("a label cannot silently win over another pane's ID", () => {
-	const collision = { ...panes, [other]: { label: "d4e5f6", where: "docs" } };
-	assert.throws(() => resolveRoute(collision, author, "d4e5f6"), /123456/);
+test("an ID never falls back to a matching label, even after the original pane closes", () => {
+	for (const to of ["d4e5f6", "D4E5F6", reviewer.slice(6), reviewer]) {
+		const closed = { [author]: panes[author], [other]: { label: to, where: "docs" } };
+		assert.equal(resolveRoute({ ...panes, ...closed }, author, to).blockId, reviewer);
+		assert.throws(() => resolveRoute(closed, author, to), /No pane/);
+	}
 });
 
-test("duplicate labels require an ID and are omitted from the address", () => {
-	const shared = { ...panes, [other]: { label: "review", where: "docs" } };
-	assert.throws(() => resolveRoute(shared, author, "review"), /d4e5f6/);
-	const route = resolveRoute(shared, author, "d4e5f6");
-	assert.equal(route.recipientId, reviewer);
-	assert.equal(route.recipient, "d4e5f6");
+test("an ID prefix or a longer UUID suffix is part of a literal label", () => {
+	for (const label of ["d4e5f6 review", "d4e5f6 · review", "0d4e5f6"]) {
+		const labeled = { ...panes, [other]: { label, where: "docs" } };
+		const route = resolveRoute(labeled, author, label);
+		assert.equal(route.blockId, other);
+		assert.equal(route.recipientLabel, label);
+	}
+});
+
+test("a reply cannot switch to a pane that shared the sender's short ID", () => {
+	const shared = { ...panes, [twin]: { label: "docs", where: "docs" } };
+	const { sender } = resolveRoute(shared, twin, "build");
+	assert.equal(sender, twin);
+	const reply = resolveRoute(shared, author, sender);
+	assert.equal(reply.blockId, twin);
+	assert.equal(reply.recipient, twin);
+	assert.equal(reply.recipientLabel, "docs");
+	assert.throws(() => resolveRoute(panes, author, sender), /No pane/);
+});
+
+test("ambiguity errors suggest only IDs that select a single pane across the server", () => {
+	const shared = {
+		...panes,
+		[other]: { label: "review", where: "docs" },
+		[twin]: { label: "build log", where: "logs" },
+	};
+	assert.equal(resolveRoute(shared, reviewer, "build").senderLabel, "review");
+	assert.throws(() => resolveRoute(shared, other, "review"), {
+		message: `Several panes match "review": ${reviewer} (project), 123456 (your pane).`,
+	});
+	assert.throws(() => resolveRoute(shared, author, "d4e5f6"), {
+		message: `Several panes match "d4e5f6": ${reviewer} (review, project), ${twin} (build log, logs).`,
+	});
+});
+
+test("default and ID-prefixed labels resolve but are omitted from messages and confirmations", () => {
+	for (const label of ["shell", "Block 00d4e5f6", "d4e5f6", "d4e5f6 · project · main"]) {
+		const labeled = { ...panes, [reviewer]: { label, where: "project" } };
+		const route = resolveRoute(labeled, author, label);
+		assert.equal(route.blockId, reviewer);
+		assert.equal(route.recipientLabel, undefined);
+		assert.equal(resolveRoute(labeled, reviewer, "build").senderLabel, undefined);
+	}
+});
+
+test("only a Rex block address is abbreviated in a transcript", () => {
+	assert.equal(formatPane(reviewer), "d4e5f6");
+	assert.equal(formatPane(reviewer.slice(6)), reviewer.slice(6));
 });
 
 const rootStatus = { app: "pi", state: "working", owner: { pid: 42, name: "node" } };
