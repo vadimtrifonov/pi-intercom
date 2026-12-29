@@ -34,7 +34,8 @@ return {
 export function pane(pi: ExtensionAPI, ownId: string) {
 	return {
 		recipientFormat: "Pane label or block ID in any session on this Rex server. Six hex digits always denote an ID.",
-		discoveryHint: "To find recipients, use `rex block ls --all`.",
+		discoveryHint:
+			"`intercom` resolves pane labels and block IDs itself. Use `rex block ls --all` only if you need to find the recipient.",
 
 		async routeTo(to: string, signal?: AbortSignal) {
 			const panes = await listPanes(pi, signal);
